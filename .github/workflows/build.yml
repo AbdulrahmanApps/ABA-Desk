@@ -1,0 +1,64 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish
+        run: dotnet publish ABADesk.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+      - name: Test the app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "publish/ABA Desk.exe" -ArgumentList "--selftest","testresults" -PassThru
+          if (-not $p.WaitForExit(420000)) { $p.Kill(); throw "Self test timed out" }
+          Get-Content testresults/selftest.log
+          if ($p.ExitCode -ne 0) { throw "Self test failed" }
+      - name: Save screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          Copy-Item testresults/screenshots/*.png screenshots/
+          git config user.name "AbdulrahmanApps"
+          git config user.email "365026105+AbdulrahmanApps@users.noreply.github.com"
+          git add screenshots
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { git commit -m "Update screenshots [skip ci]"; git push }
+          exit 0
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [xml]$project = Get-Content ABADesk.csproj
+          $version = "$($project.Project.PropertyGroup.Version)".Trim()
+          Copy-Item "publish/ABA Desk.exe" "ABA-Desk.exe"
+          gh release view "v$version" *> $null
+          if ($LASTEXITCODE -eq 0) { gh release upload "v$version" "ABA-Desk.exe" --clobber }
+          else
+          {
+            # The note is built from character codes so that no console code page can garble it.
+            $l1 = -join ([char[]](0x002D,0x0020,0x062F,0x0645,0x062C,0x0020,0x0041,0x0042,0x0041,0x0020,0x0043,0x006F,0x006E,0x0076,0x0065,0x0072,0x0074,0x0020,0x0648,0x0020,0x0041,0x0042,0x0041,0x0020,0x0053,0x0068,0x006F,0x0072,0x0074,0x0063,0x0075,0x0074,0x0020,0x0641,0x064A,0x0020,0x062A,0x0637,0x0628,0x064A,0x0642,0x0020,0x0648,0x0627,0x062D,0x062F))
+            $l2 = -join ([char[]](0x002D,0x0020,0x0625,0x0636,0x0627,0x0641,0x0629,0x0020,0x0635,0x0641,0x062D,0x0629,0x0020,0x0631,0x0626,0x064A,0x0633,0x064A,0x0629))
+            $note = "$l1`n$l2"
+            [IO.File]::WriteAllText("notes.md", $note, (New-Object Text.UTF8Encoding($false)))
+            gh release create "v$version" "ABA-Desk.exe" --title "ABA Desk $version" --notes-file notes.md --target "${{ github.sha }}"
+          }
+      - name: Check that the published update downloads
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "publish/ABA Desk.exe" -ArgumentList "--updatecheck","update.log" -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "Update check timed out" }
+          Get-Content update.log
+          if ($p.ExitCode -ne 0) { throw "Update download failed" }
